@@ -1,37 +1,67 @@
-import { type User, type InsertUser } from "@shared/schema";
+import { type Conversation, type Message } from "@shared/schema";
 import { randomUUID } from "crypto";
 
-// modify the interface with any CRUD methods
-// you might need
-
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  getConversation(id: string): Promise<Conversation | undefined>;
+  createConversation(model: string): Promise<Conversation>;
+  addMessage(conversationId: string, message: Omit<Message, "id" | "conversationId" | "timestamp">): Promise<Message>;
+  getConversationMessages(conversationId: string): Promise<Message[]>;
 }
 
 export class MemStorage implements IStorage {
-  private users: Map<string, User>;
+  private conversations: Map<string, Conversation>;
 
   constructor() {
-    this.users = new Map();
+    this.conversations = new Map();
   }
 
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+  async getConversation(id: string): Promise<Conversation | undefined> {
+    return this.conversations.get(id);
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
-    );
-  }
-
-  async createUser(insertUser: InsertUser): Promise<User> {
+  async createConversation(model: string): Promise<Conversation> {
     const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
-    return user;
+    const now = new Date();
+    const conversation: Conversation = {
+      id,
+      model,
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.conversations.set(id, conversation);
+    return conversation;
+  }
+
+  async addMessage(
+    conversationId: string,
+    message: Omit<Message, "id" | "conversationId" | "timestamp">
+  ): Promise<Message> {
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation) {
+      throw new Error(`Conversation ${conversationId} not found`);
+    }
+
+    const newMessage: Message = {
+      ...message,
+      id: randomUUID(),
+      conversationId,
+      timestamp: new Date(),
+    };
+
+    conversation.messages.push(newMessage);
+    conversation.updatedAt = new Date();
+    
+    if (!conversation.title && message.role === "user") {
+      conversation.title = message.content.substring(0, 50);
+    }
+
+    return newMessage;
+  }
+
+  async getConversationMessages(conversationId: string): Promise<Message[]> {
+    const conversation = this.conversations.get(conversationId);
+    return conversation?.messages || [];
   }
 }
 

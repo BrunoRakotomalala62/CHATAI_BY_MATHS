@@ -1,18 +1,29 @@
-import { sql } from "drizzle-orm";
-import { pgTable, text, varchar } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
+export const messageSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  model: z.string().optional(),
+  timestamp: z.date(),
 });
 
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
+export const conversationSchema = z.object({
+  id: z.string(),
+  title: z.string().optional(),
+  model: z.string(),
+  messages: z.array(messageSchema),
+  createdAt: z.date(),
+  updatedAt: z.date(),
 });
 
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
+export const chatRequestSchema = z.object({
+  model: z.string(),
+  message: z.string(),
+  conversationId: z.string().optional(),
+});
+
+export type Message = z.infer<typeof messageSchema>;
+export type Conversation = z.infer<typeof conversationSchema>;
+export type ChatRequest = z.infer<typeof chatRequestSchema>;

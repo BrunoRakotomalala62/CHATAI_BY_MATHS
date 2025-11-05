@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import Header from "@/components/Header";
 import ChatMessage from "@/components/ChatMessage";
 import ChatInput from "@/components/ChatInput";
@@ -6,6 +6,7 @@ import ModelSelector, { type AIModel } from "@/components/ModelSelector";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Sparkles } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 interface Message {
   id: string;
@@ -14,7 +15,9 @@ interface Message {
   timestamp: Date;
 }
 
-const availableModels: AIModel[] = [
+const defaultModels: AIModel[] = [
+  { id: "llama", name: "Llama 3.3 70B", provider: "Groq", description: "Modèle open source rapide et gratuit", icon: "zap" },
+  { id: "mixtral", name: "Mixtral 8x7B", provider: "Groq", description: "Modèle Mixtral ultra-rapide", icon: "zap" },
   { id: "claude-haiku", name: "Claude 3 Haiku", provider: "Anthropic", description: "Rapide et efficace", icon: "zap" },
   { id: "claude-sonnet", name: "Claude 3.5 Sonnet", provider: "Anthropic", description: "Équilibre qualité/vitesse", icon: "sparkles" },
   { id: "gpt-4", name: "GPT-4", provider: "OpenAI", description: "Raisonnement complexe", icon: "bot" },
@@ -23,9 +26,28 @@ const availableModels: AIModel[] = [
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [selectedModel, setSelectedModel] = useState("claude-sonnet");
+  const [selectedModel, setSelectedModel] = useState("llama");
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [availableModels, setAvailableModels] = useState<AIModel[]>(defaultModels);
+  const [conversationId, setConversationId] = useState<string | undefined>();
+  const [streamingContent, setStreamingContent] = useState("");
+  const { toast } = useToast();
+
+  useEffect(() => {
+    fetch("/api/models")
+      .then(res => res.json())
+      .then(data => {
+        if (data.models) {
+          const models = data.models.map((m: any) => ({
+            ...m,
+            icon: m.provider === "Groq" ? "zap" : m.provider === "Anthropic" ? "sparkles" : "bot",
+          }));
+          setAvailableModels(models);
+        }
+      })
+      .catch(err => console.error("Failed to load models:", err));
+  }, []);
 
   const currentModelName = availableModels.find(m => m.id === selectedModel)?.name || "AI";
 
@@ -39,17 +61,91 @@ export default function Home() {
 
     setMessages(prev => [...prev, userMessage]);
     setIsLoading(true);
+    setStreamingContent("");
 
-    setTimeout(() => {
-      const aiMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: `Réponse simulée de ${currentModelName}. Dans la version complète, ceci sera remplacé par une vraie réponse de l'API.\n\nVotre question était : "${content}"`,
-        timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, aiMessage]);
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: selectedModel,
+          message: content,
+          conversationId,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to get response");
+      }
+
+      const reader = response.body?.getReader();
+      const decoder = new TextDecoder();
+      let fullContent = "";
+      let buffer = "";
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop() || "";
+
+          for (const event of events) {
+            const lines = event.split("\n");
+            for (const line of lines) {
+              if (line.startsWith("data: ")) {
+                try {
+                  const data = JSON.parse(line.slice(6));
+                  
+                  if (data.chunk) {
+                    fullContent += data.chunk;
+                    setStreamingContent(fullContent);
+                  }
+                  
+                  if (data.done) {
+                    if (data.conversationId) {
+                      setConversationId(data.conversationId);
+                    }
+                    
+                    const aiMessage: Message = {
+                      id: data.message?.id || Date.now().toString(),
+                      role: "assistant",
+                      content: data.message?.content || fullContent,
+                      timestamp: new Date(data.message?.timestamp || Date.now()),
+                    };
+                    
+                    setMessages(prev => [...prev, aiMessage]);
+                    setStreamingContent("");
+                    setIsLoading(false);
+                    
+                    if (data.error) {
+                      toast({
+                        variant: "destructive",
+                        title: "Erreur API",
+                        description: "Vérifiez que vous avez configuré la clé API pour ce modèle.",
+                      });
+                    }
+                  }
+                } catch (e) {
+                  console.error("Failed to parse SSE data:", e);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Chat error:", error);
       setIsLoading(false);
-    }, 1000);
+      setStreamingContent("");
+      toast({
+        variant: "destructive",
+        title: "Erreur",
+        description: "Impossible de se connecter au serveur. Vérifiez que le serveur est démarré.",
+      });
+    }
   };
 
   const handleSelectModel = (modelId: string) => {
@@ -94,16 +190,13 @@ export default function Home() {
                 timestamp={message.timestamp}
               />
             ))}
-            {isLoading && (
-              <div className="flex gap-4 mb-6">
-                <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
-                  <div className="flex gap-1">
-                    <div className="w-2 h-2 rounded-full bg-muted-foreground animate-pulse" />
-                    <div className="w-2 h-2 rounded-full bg-muted-foreground animate-pulse delay-75" />
-                    <div className="w-2 h-2 rounded-full bg-muted-foreground animate-pulse delay-150" />
-                  </div>
-                </div>
-              </div>
+            {(isLoading || streamingContent) && (
+              <ChatMessage
+                role="assistant"
+                content={streamingContent || "..."}
+                modelName={currentModelName}
+                timestamp={new Date()}
+              />
             )}
           </div>
         )}
